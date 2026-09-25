@@ -50,6 +50,10 @@ Access tokens are self-contained JWTs, so the proxy normally only checks signatu
 
 A short `ACCESS_TOKEN_TTL` (for example `1h`) makes allowlist changes take effect sooner.
 
+### Connection timeouts
+
+Every HTTP server of the proxy has a `ReadHeaderTimeout` of 10 seconds, so a client that sends its request headers slowly (slowloris) is disconnected, and an `IdleTimeout` of 2 minutes for keep-alive connections. There is no overall read or write timeout: MCP responses stream over SSE and passthrough uploads may take long.
+
 ### Passthrough routes
 
 Requests whose path starts with a passthrough prefix bypass the session, the token check and the request log (upload links carry their token in the path) and go to the target, which must do its own authorization. The path is forwarded unchanged, so the target serves the same prefix. Guard rails:

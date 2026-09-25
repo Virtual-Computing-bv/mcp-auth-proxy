@@ -36,6 +36,16 @@ import (
 
 var ServerShutdownTimeout = 5 * time.Second
 
+// Timeouts for every http.Server the proxy starts. Without a header timeout a
+// client that sends its request headers slowly (slowloris) holds a connection
+// and a goroutine for as long as it likes. There is deliberately no
+// ReadTimeout or WriteTimeout: MCP streams responses over SSE and passthrough
+// uploads may take long, and both would be cut off.
+var (
+	ServerReadHeaderTimeout = 10 * time.Second
+	ServerIdleTimeout       = 2 * time.Minute
+)
+
 var newProxyRouter = proxy.NewProxyRouter
 
 func Run(
@@ -398,22 +408,16 @@ func Run(
 		}
 
 		logger.Info("Starting server with provided TLS certificate")
-		httpServer := &http.Server{
-			Addr: listen,
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				host := r.Host
-				if host == "" {
-					host = r.URL.Host
-				}
-				target := "https://" + host + r.RequestURI
-				http.Redirect(w, r, target, http.StatusMovedPermanently)
-			}),
-		}
-		httpsServer := &http.Server{
-			Addr:      tlsListen,
-			Handler:   handler,
-			TLSConfig: &tls.Config{GetCertificate: certReloader.GetCertificate},
-		}
+		httpServer := newHTTPServer(listen, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host := r.Host
+			if host == "" {
+				host = r.URL.Host
+			}
+			target := "https://" + host + r.RequestURI
+			http.Redirect(w, r, target, http.StatusMovedPermanently)
+		}))
+		httpsServer := newHTTPServer(tlsListen, handler)
+		httpsServer.TLSConfig = &tls.Config{GetCertificate: certReloader.GetCertificate}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -477,22 +481,16 @@ func Run(
 			},
 		}
 
-		httpServer := &http.Server{
-			Addr: listen,
-			Handler: m.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				host := r.Host
-				if host == "" {
-					host = r.URL.Host
-				}
-				target := "https://" + host + r.RequestURI
-				http.Redirect(w, r, target, http.StatusMovedPermanently)
-			})),
-		}
-		httpsServer := &http.Server{
-			Addr:      tlsListen,
-			Handler:   handler,
-			TLSConfig: m.TLSConfig(),
-		}
+		httpServer := newHTTPServer(listen, m.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host := r.Host
+			if host == "" {
+				host = r.URL.Host
+			}
+			target := "https://" + host + r.RequestURI
+			http.Redirect(w, r, target, http.StatusMovedPermanently)
+		})))
+		httpsServer := newHTTPServer(tlsListen, handler)
+		httpsServer.TLSConfig = m.TLSConfig()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -539,10 +537,7 @@ func Run(
 			}
 		}()
 	} else {
-		httpServer := &http.Server{
-			Addr:    listen,
-			Handler: handler,
-		}
+		httpServer := newHTTPServer(listen, handler)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -596,6 +591,16 @@ func Run(
 
 func sessionCookieSecure(externalURL *url.URL) bool {
 	return externalURL.Scheme == "https"
+}
+
+// newHTTPServer returns an http.Server with the proxy's connection timeouts.
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: ServerReadHeaderTimeout,
+		IdleTimeout:       ServerIdleTimeout,
+	}
 }
 
 // userInfoFieldsFromConfig extracts the top-level userinfo keys referenced
