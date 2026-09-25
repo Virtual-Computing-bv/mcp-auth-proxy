@@ -59,6 +59,12 @@ Requests whose path starts with a passthrough prefix bypass the session, the tok
 - `Authorization`, `Proxy-Authorization` and `Cookie` are not forwarded; `X-Forwarded-For`, `-Host` and `-Proto` are set, and incoming `X-Forwarded-*` headers are only kept from `TRUSTED_PROXIES`
 - with several routes the longest matching prefix wins
 
+### Stdio backend
+
+- **Instructions.** The `instructions` from the backend's initialize response are passed on in the proxy's own initialize response. Upstream dropped them, so clients never saw them.
+- **Graceful stop.** The proxy stops on `SIGINT` and on `SIGTERM` (upstream only handled `SIGINT`; on `SIGTERM` the Go runtime exited at once). It drains in-flight HTTP requests and stops the backend in the order of the MCP stdio transport: close its stdin, send `SIGTERM` after 5 seconds if it is still running, kill it after 10 seconds. Tool calls that are still running get their answer; upstream killed the backend immediately. `docker stop` kills the container after 10 seconds by default, so give it a longer stop timeout (e.g. `stop_grace_period: 15s`) to let the whole order run.
+- **Backend exit.** When the backend exits, also with status 0, the proxy exits with an error, so a restart policy brings both back. Upstream kept serving a dead backend after a clean exit.
+
 ## Quickstart
 
 > Domain binding & 80/443 must be accessible from outside.

@@ -13,6 +13,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/blendle/zapdriver"
@@ -84,7 +85,10 @@ func Run(
 	headerMappingBase string,
 	opts Options,
 ) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGTERM is what docker stop and systemd send. Without it the Go
+	// runtime exits at once and the stdio backend dies mid-request instead
+	// of getting the graceful stop in backend.ProxyBackend.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	parsedExternalURL, err := url.Parse(externalURL)
@@ -422,7 +426,9 @@ func Run(
 			logger.Debug("HTTP server closed")
 			exit <- struct{}{}
 		}()
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			<-ctx.Done()
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), ServerShutdownTimeout)
 			defer shutdownCancel()
@@ -442,7 +448,9 @@ func Run(
 			logger.Debug("HTTPS server closed")
 			exit <- struct{}{}
 		}()
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			<-ctx.Done()
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), ServerShutdownTimeout)
 			defer shutdownCancel()
@@ -497,7 +505,9 @@ func Run(
 			logger.Debug("HTTP server closed")
 			exit <- struct{}{}
 		}()
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			<-ctx.Done()
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), ServerShutdownTimeout)
 			defer shutdownCancel()
@@ -518,7 +528,9 @@ func Run(
 			logger.Debug("HTTPS server closed")
 			exit <- struct{}{}
 		}()
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			<-ctx.Done()
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), ServerShutdownTimeout)
 			defer shutdownCancel()
@@ -542,7 +554,9 @@ func Run(
 			}
 			exit <- struct{}{}
 		}()
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			<-ctx.Done()
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), ServerShutdownTimeout)
 			defer shutdownCancel()
@@ -573,6 +587,9 @@ func Run(
 	}
 	<-exit
 	stop()
+	// The shutdown goroutines are part of wg as well: returning earlier ends
+	// the process while in-flight requests, which the backend is still
+	// answering during its graceful stop, have not been written out yet.
 	wg.Wait()
 	return errors.Join(errs...)
 }

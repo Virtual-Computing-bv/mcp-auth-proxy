@@ -2,11 +2,13 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mark3labs/mcp-go/client"
@@ -17,6 +19,31 @@ import (
 )
 
 var MCPClientInitTimeout = 1 * time.Minute
+
+// Stopping the stdio backend follows the shutdown order of the MCP stdio
+// transport: close the child's stdin, then SIGTERM, then SIGKILL. Upstream
+// killed the child at once, which cut off tool calls that were still
+// running, such as a write to an external API whose outcome was then unknown.
+var (
+	// ChildTerminateDelay is how long the child may keep running after its
+	// stdin is closed before it gets SIGTERM. A server with nothing else
+	// running finishes its in-flight requests and exits by itself; one that
+	// keeps something open (an HTTP listener, a timer) needs the signal.
+	ChildTerminateDelay = 5 * time.Second
+
+	// ChildKillDelay is how long after the stop began a child that is still
+	// running gets killed (exec.Cmd.WaitDelay). docker stop kills the whole
+	// container after 10 seconds by default; give the container a longer
+	// stop timeout to let this order run to the end.
+	ChildKillDelay = 10 * time.Second
+)
+
+// terminateProcess sends SIGTERM. It is a variable so tests can observe the
+// step. Windows has no SIGTERM: Signal fails there and the child is killed
+// after ChildKillDelay instead.
+var terminateProcess = func(p *os.Process) error {
+	return p.Signal(syscall.SIGTERM)
+}
 
 type ProxyBackend struct {
 	logger *zap.Logger
@@ -38,24 +65,63 @@ func (p *ProxyBackend) Run(ctx context.Context) (http.Handler, error) {
 		return nil, fmt.Errorf("proxy backend is already running")
 	}
 	execCmd := exec.CommandContext(ctx, p.cmd[0], p.cmd[1:]...)
-	stdout, err := execCmd.StdoutPipe()
+	// A plain pipe instead of StdoutPipe: Wait closes a StdoutPipe as soon as
+	// the child has exited, which can drop the last responses a child writes
+	// just before it exits, and a graceful stop produces exactly that. This
+	// read end delivers everything the child wrote before it reports EOF.
+	stdout, stdoutW, err := os.Pipe()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get stdout pipe: %w", err)
+		return nil, fmt.Errorf("failed to create stdout pipe: %w", err)
 	}
+	execCmd.Stdout = stdoutW
 	stdin, err := execCmd.StdinPipe()
 	if err != nil {
+		stdout.Close()
+		stdoutW.Close()
 		return nil, fmt.Errorf("failed to get stdin pipe: %w", err)
 	}
 	execCmd.Stderr = os.Stderr
-	if err := execCmd.Start(); err != nil {
+	exited := make(chan struct{})
+	execCmd.Cancel = func() error {
+		p.logger.Info("stopping MCP backend: closing its stdin")
+		_ = stdin.Close()
+		go func() {
+			timer := time.NewTimer(ChildTerminateDelay)
+			defer timer.Stop()
+			select {
+			case <-exited:
+			case <-timer.C:
+				p.logger.Info("MCP backend still running after its stdin was closed; sending SIGTERM")
+				if err := terminateProcess(execCmd.Process); err != nil && !errors.Is(err, os.ErrProcessDone) {
+					p.logger.Warn("could not send SIGTERM to MCP backend; it is killed after the kill delay", zap.Error(err))
+				}
+			}
+		}()
+		return nil
+	}
+	execCmd.WaitDelay = ChildKillDelay
+	err = execCmd.Start()
+	// The child holds its own copy of the write end. Ours has to go, or the
+	// read end never reports EOF after the child has exited.
+	stdoutW.Close()
+	if err != nil {
+		stdout.Close()
 		return nil, fmt.Errorf("failed to start exec command: %w", err)
 	}
-	p.errCh = make(chan error)
+	// Buffered: the process watcher and the MCP setup can both report an
+	// error while Run takes only the first; neither may block forever.
+	p.errCh = make(chan error, 2)
 	done := make(chan struct{})
 	go func() {
-		if err := execCmd.Wait(); err != nil {
-			p.errCh <- fmt.Errorf("exec command failed: %s: %w", strings.Join(p.cmd, " "), err)
+		err := execCmd.Wait()
+		close(exited)
+		if err == nil {
+			// A clean exit still ends the backend. Without an error here
+			// Wait blocks forever and the proxy keeps serving a dead backend.
+			p.errCh <- fmt.Errorf("exec command exited: %s", strings.Join(p.cmd, " "))
+			return
 		}
+		p.errCh <- fmt.Errorf("exec command failed: %s: %w", strings.Join(p.cmd, " "), err)
 	}()
 	var handler http.Handler
 	go func() {
@@ -114,7 +180,10 @@ func setupProxy(ctx context.Context, logger *zap.Logger, tr transport.Bidirectio
 		c.Close()
 		return nil, nil, fmt.Errorf("failed to initialize MCP client: %w", err)
 	}
-	s := server.NewMCPServer(init.ServerInfo.Name, init.ServerInfo.Version)
+	// Pass the backend's instructions on. The client only sees this server's
+	// initialize response, and instructions are the one place where a server
+	// explains how its tools belong together.
+	s := server.NewMCPServer(init.ServerInfo.Name, init.ServerInfo.Version, server.WithInstructions(init.Instructions))
 	if init.Capabilities.Tools != nil {
 		tools, err := c.ListTools(ctx, mcp.ListToolsRequest{})
 		if err != nil {
