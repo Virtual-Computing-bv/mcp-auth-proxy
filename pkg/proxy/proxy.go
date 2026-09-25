@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -20,6 +21,7 @@ type ProxyRouter struct {
 	forwardAuthorizationHeader bool
 	headerMapping              map[string]string
 	headerMappingBase          string
+	tokensValidFrom            time.Time
 }
 
 func NewProxyRouter(
@@ -42,6 +44,16 @@ func NewProxyRouter(
 		headerMapping:              headerMapping,
 		headerMappingBase:          headerMappingBase,
 	}, nil
+}
+
+// SetTokensValidFrom makes the proxy reject access tokens issued before t
+// (TOKENS_GELDIG_VANAF). Tokens are otherwise only checked for signature,
+// issuer and audience, so without this there is no way to end access
+// before the token expires, short of rotating the signing key. A zero t
+// disables the check.
+func (p *ProxyRouter) SetTokensValidFrom(t time.Time) {
+	// iat has whole-second precision; compare in the same unit.
+	p.tokensValidFrom = t.Truncate(time.Second)
 }
 
 const (
@@ -84,6 +96,14 @@ func (p *ProxyRouter) handleProxy(c *gin.Context) {
 	if err != nil || !token.Valid {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
 		return
+	}
+
+	if !p.tokensValidFrom.IsZero() {
+		iat, err := claims.GetIssuedAt()
+		if err != nil || iat == nil || iat.Time.Before(p.tokensValidFrom) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
+			return
+		}
 	}
 
 	if p.httpStreamingOnly && isSSEGetRequest(c.Request) {

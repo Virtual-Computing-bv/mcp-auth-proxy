@@ -299,7 +299,19 @@ func Run(
 		return fmt.Errorf("failed to create auth router: %w", err)
 	}
 	authRouter.SetPasswordRateLimit(opts.PasswordRateLimit, time.Minute)
-	idpRouter, err := idp.NewIDPRouter(repo, privKey, logger, externalURL, secret, authRouter)
+	if !opts.TokensValidFrom.IsZero() {
+		if opts.TokensValidFrom.After(time.Now()) {
+			// Until then every new login is refused as well.
+			logger.Warn("TOKENS_GELDIG_VANAF lies in the future; all tokens, including new ones, are refused until then", zap.Time("tokens_valid_from", opts.TokensValidFrom))
+		} else {
+			logger.Info("Refusing tokens from logins before TOKENS_GELDIG_VANAF", zap.Time("tokens_valid_from", opts.TokensValidFrom))
+		}
+	}
+	idpRouter, err := idp.NewIDPRouterWithPolicy(repo, privKey, logger, externalURL, secret, authRouter, idp.TokenPolicy{
+		AccessTokenLifespan:  opts.AccessTokenTTL,
+		RefreshTokenLifespan: opts.RefreshTokenTTL,
+		ValidFrom:            opts.TokensValidFrom,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to create IDP router: %w", err)
 	}
@@ -307,6 +319,7 @@ func Run(
 	if err != nil {
 		return fmt.Errorf("failed to create proxy router: %w", err)
 	}
+	proxyRouter.SetTokensValidFrom(opts.TokensValidFrom)
 
 	router := gin.New()
 	router.SetTrustedProxies(trustedProxy)

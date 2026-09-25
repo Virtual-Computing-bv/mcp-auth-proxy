@@ -32,7 +32,30 @@ type IDPRouter struct {
 	provider    fosite.OAuth2Provider
 	signer      *jwt.DefaultSigner
 	authRouter  *auth.AuthRouter
+	validFrom   time.Time
 }
+
+// TokenPolicy holds the token settings that the fork makes configurable.
+// The zero value keeps the upstream behaviour.
+type TokenPolicy struct {
+	// AccessTokenLifespan and RefreshTokenLifespan default to 24 hours and
+	// 30 days. A refresh renews the refresh token's lifespan.
+	AccessTokenLifespan  time.Duration
+	RefreshTokenLifespan time.Duration
+	// ValidFrom refuses authorization codes and refresh tokens whose grant
+	// (the login) happened before it (TOKENS_GELDIG_VANAF). The proxy
+	// applies the same moment to access tokens. Zero disables the check.
+	ValidFrom time.Time
+}
+
+const (
+	defaultAccessTokenLifespan  = 24 * time.Hour
+	defaultRefreshTokenLifespan = 30 * 24 * time.Hour
+
+	// ClaimAuthProvider carries auth.SessionKeyProvider into the token, so
+	// a refresh can be checked against the login method's current rules.
+	ClaimAuthProvider = "auth_provider"
+)
 
 func NewIDPRouter(
 	repo repository.Repository,
@@ -42,6 +65,27 @@ func NewIDPRouter(
 	secret []byte,
 	authRouter *auth.AuthRouter,
 ) (*IDPRouter, error) {
+	return NewIDPRouterWithPolicy(repo, privKey, logger, externalURL, secret, authRouter, TokenPolicy{})
+}
+
+func NewIDPRouterWithPolicy(
+	repo repository.Repository,
+	privKey *rsa.PrivateKey,
+	logger *zap.Logger,
+	externalURL string,
+	secret []byte,
+	authRouter *auth.AuthRouter,
+	policy TokenPolicy,
+) (*IDPRouter, error) {
+	accessTokenLifespan := defaultAccessTokenLifespan
+	if policy.AccessTokenLifespan > 0 {
+		accessTokenLifespan = policy.AccessTokenLifespan
+	}
+	refreshTokenLifespan := defaultRefreshTokenLifespan
+	if policy.RefreshTokenLifespan > 0 {
+		refreshTokenLifespan = policy.RefreshTokenLifespan
+	}
+
 	hasher := &fosite.BCrypt{
 		Config: &fosite.Config{
 			HashCost: bcrypt.DefaultCost,
@@ -49,8 +93,8 @@ func NewIDPRouter(
 	}
 	config := &fosite.Config{
 		GlobalSecret:                   secret,
-		AccessTokenLifespan:            24 * time.Hour,
-		RefreshTokenLifespan:           30 * 24 * time.Hour,
+		AccessTokenLifespan:            accessTokenLifespan,
+		RefreshTokenLifespan:           refreshTokenLifespan,
 		RefreshTokenScopes:             []string{},
 		AccessTokenIssuer:              externalURL,
 		EnforcePKCE:                    false,
@@ -71,6 +115,9 @@ func NewIDPRouter(
 		provider:    provider,
 		signer:      signer,
 		authRouter:  authRouter,
+		// Whole seconds, like the iat claim the proxy compares with, so
+		// that the IDP and the proxy agree on tokens issued in that second.
+		validFrom: policy.ValidFrom.Truncate(time.Second),
 	}, nil
 }
 
@@ -208,6 +255,9 @@ func (a *IDPRouter) handleAuthorizationReturn(c *gin.Context) {
 		a.provider.WriteAuthorizeError(ctx, c.Writer, ar, err)
 		return
 	}
+	if providerType, ok := session.Get(auth.SessionKeyProvider).(string); ok && providerType != "" {
+		jwtSession.JWTClaims.Add(ClaimAuthProvider, providerType)
+	}
 
 	response, err := a.provider.NewAuthorizeResponse(ctx, ar, jwtSession)
 	if err != nil {
@@ -286,6 +336,14 @@ func (a *IDPRouter) handleToken(c *gin.Context) {
 	accessRequest, err := a.provider.NewAccessRequest(ctx, c.Request, session)
 	if err != nil {
 		a.logger.With(utils.Err(err)...).Error("Failed to create access request", zap.String("grant_type", c.PostForm("grant_type")))
+		a.provider.WriteAccessError(ctx, c.Writer, accessRequest, err)
+		return
+	}
+
+	// NewAccessRequest only validates; tokens are created and the old
+	// refresh token is rotated in NewAccessResponse. Refusing here leaves
+	// the store untouched.
+	if err := a.checkGrant(accessRequest); err != nil {
 		a.provider.WriteAccessError(ctx, c.Writer, accessRequest, err)
 		return
 	}

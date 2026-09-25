@@ -99,6 +99,10 @@ const (
 	SessionKeyOAuthState  = "oauth_state"
 	SessionKeyUserID      = "user_id"
 	SessionKeyUserInfo    = "user_info"
+	// SessionKeyProvider records how the user logged in: a provider's
+	// Type() or PasswordProvider. The IDP copies it into the token so a
+	// refresh can be checked against the current configuration.
+	SessionKeyProvider = "auth_provider"
 )
 
 func (a *AuthRouter) SetupRoutes(router gin.IRouter) {
@@ -129,6 +133,7 @@ func (a *AuthRouter) SetupRoutes(router gin.IRouter) {
 			}
 			session.Set(SessionKeyAuthorized, true)
 			session.Set(SessionKeyUserID, user)
+			session.Set(SessionKeyProvider, provider.Type())
 			if userInfo != nil {
 				if len(a.userInfoFields) > 0 {
 					userInfo = filterUserInfo(userInfo, a.userInfoFields)
@@ -237,6 +242,7 @@ func (a *AuthRouter) handleLoginPost(c *gin.Context) {
 	session := sessions.Default(c)
 	session.Set(SessionKeyAuthorized, true)
 	session.Set(SessionKeyUserID, PasswordUserID)
+	session.Set(SessionKeyProvider, PasswordProvider)
 	redirectURL := session.Get(SessionKeyRedirectURL)
 	if redirectURL != nil {
 		session.Delete(SessionKeyRedirectURL)

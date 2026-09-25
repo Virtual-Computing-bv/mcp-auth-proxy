@@ -2,6 +2,7 @@ package mcpproxy
 
 import (
 	"fmt"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -22,6 +23,18 @@ type Options struct {
 	// PasswordRateLimit is the number of failed password logins allowed per
 	// client IP per minute (PASSWORD_RATE_LIMIT). Zero disables the limit.
 	PasswordRateLimit int
+
+	// AccessTokenTTL and RefreshTokenTTL override the lifetimes of issued
+	// tokens (ACCESS_TOKEN_TTL, REFRESH_TOKEN_TTL). Zero keeps the upstream
+	// defaults of 24 hours and 30 days.
+	AccessTokenTTL  time.Duration
+	RefreshTokenTTL time.Duration
+
+	// TokensValidFrom rejects access tokens, refresh tokens and
+	// authorization codes whose login happened before this moment
+	// (TOKENS_GELDIG_VANAF): a "revoke everything" switch that keeps the
+	// signing key and the registered clients. Zero disables the check.
+	TokensValidFrom time.Time
 }
 
 // passwordHashesFor returns the bcrypt hashes that password login accepts.
