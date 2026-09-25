@@ -64,6 +64,10 @@ func (e *policyEnv) server(t *testing.T, authRouter *auth.AuthRouter, policy Tok
 			session.Set(auth.SessionKeyProvider, who.provider)
 		}
 		session.Set(auth.SessionKeyUserInfo, `{"email":"`+who.userID+`"}`)
+		// The login happens once per browser session, like a real one.
+		if session.Get(auth.SessionKeyAuthAt) == nil {
+			session.Set(auth.SessionKeyAuthAt, time.Now().Unix())
+		}
 		require.NoError(t, session.Save())
 		c.Next()
 	})

@@ -46,6 +46,10 @@ var (
 	ServerIdleTimeout       = 2 * time.Minute
 )
 
+// sessionCookieIdle is how long the browser keeps the session cookie after
+// its last use (the cookie's Max-Age), as upstream. SESSION_TTL caps it.
+const sessionCookieIdle = 10 * time.Minute
+
 var newProxyRouter = proxy.NewProxyRouter
 
 func Run(
@@ -323,6 +327,11 @@ func Run(
 		return fmt.Errorf("failed to create auth router: %w", err)
 	}
 	authRouter.SetPasswordRateLimit(opts.PasswordRateLimit, time.Minute)
+	sessionTTL := opts.SessionTTL
+	if sessionTTL <= 0 {
+		sessionTTL = auth.DefaultSessionTTL
+	}
+	authRouter.SetSessionPolicy(sessionTTL, opts.TokensValidFrom, logger)
 	if !opts.TokensValidFrom.IsZero() {
 		if opts.TokensValidFrom.After(time.Now()) {
 			// Until then every new login is refused as well.
@@ -360,14 +369,7 @@ func Run(
 		}
 		c.AbortWithStatus(http.StatusInternalServerError)
 	}))
-	store := cookie.NewStore(secret)
-	store.Options(sessions.Options{
-		Path:     "/",
-		MaxAge:   600,
-		HttpOnly: true,
-		Secure:   sessionCookieSecure(parsedExternalURL),
-		SameSite: http.SameSiteLaxMode,
-	})
+	store := newSessionStore(secret, sessionTTL, sessionCookieSecure(parsedExternalURL))
 	router.Use(sessions.Sessions("session", store))
 	authRouter.SetupRoutes(router)
 	idpRouter.SetupRoutes(router)
@@ -601,6 +603,34 @@ func newHTTPServer(addr string, handler http.Handler) *http.Server {
 		ReadHeaderTimeout: ServerReadHeaderTimeout,
 		IdleTimeout:       ServerIdleTimeout,
 	}
+}
+
+// newSessionStore returns the cookie store for browser sessions.
+//
+// The cookie's Max-Age only tells the browser when to drop it. The server
+// side has its own limit in the securecookie codec, and gin-contrib's
+// Options does not touch it, so upstream kept gorilla's default of 30 days:
+// a cookie copied out of the browser stayed valid that long, and every save
+// renewed it. MaxAge sets the codec limit (and Max-Age) to ttl; Options then
+// sets the shorter Max-Age for the browser, so the order matters. The login
+// itself is bounded by ttl as well, in auth.AuthRouter.RequireAuth, because
+// the codec's timestamp moves with every save.
+func newSessionStore(secret []byte, ttl time.Duration, secure bool) cookie.Store {
+	// At least one second: a MaxAge of 0 means "no limit" to the codec and
+	// "session cookie" to the browser.
+	seconds := func(d time.Duration) int { return max(1, int(d/time.Second)) }
+	store := cookie.NewStore(secret)
+	if codec, ok := store.(interface{ MaxAge(int) }); ok {
+		codec.MaxAge(seconds(ttl))
+	}
+	store.Options(sessions.Options{
+		Path:     "/",
+		MaxAge:   seconds(min(ttl, sessionCookieIdle)),
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	return store
 }
 
 // userInfoFieldsFromConfig extracts the top-level userinfo keys referenced

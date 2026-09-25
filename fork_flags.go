@@ -19,6 +19,7 @@ type forkFlags struct {
 	accessTokenTTL    string
 	refreshTokenTTL   string
 	tokensValidFrom   string
+	sessionTTL        string
 	passthroughRoutes string
 	passthroughBody   string
 }
@@ -29,6 +30,7 @@ func registerForkFlags(cmd *cobra.Command, f *forkFlags) {
 	cmd.Flags().StringVar(&f.accessTokenTTL, "access-token-ttl", getEnvWithDefault("ACCESS_TOKEN_TTL", "24h"), "Lifetime of issued access tokens (Go duration such as 1h or 90m, or whole days such as 7d)")
 	cmd.Flags().StringVar(&f.refreshTokenTTL, "refresh-token-ttl", getEnvWithDefault("REFRESH_TOKEN_TTL", "30d"), "Lifetime of issued refresh tokens; every refresh starts it again (Go duration or whole days such as 30d)")
 	cmd.Flags().StringVar(&f.tokensValidFrom, "tokens-valid-from", getEnvWithDefault("TOKENS_GELDIG_VANAF", ""), "RFC 3339 time (e.g. 2026-09-25T14:00:00Z); access and refresh tokens from logins before it are refused, which revokes every connection without rotating the signing key")
+	cmd.Flags().StringVar(&f.sessionTTL, "session-ttl", getEnvWithDefault("SESSION_TTL", "12h"), "How long a browser login stays usable, counted from the login; the session cookie is refused on the server side after that, also when copied out of the browser (Go duration or whole days)")
 	cmd.Flags().StringVar(&f.passthroughRoutes, "passthrough-routes", getEnvWithDefault("PASSTHROUGH_ROUTES", ""), "Comma-separated prefix=target pairs (e.g. /upload/=http://127.0.0.1:8082) that are proxied without authentication to a loopback target; the path is forwarded unchanged")
 	cmd.Flags().StringVar(&f.passthroughBody, "passthrough-max-body", getEnvWithDefault("PASSTHROUGH_MAX_BODY", "12MB"), "Maximum request body on passthrough routes, in bytes or with a KB/MB/GB suffix (powers of 1024)")
 }
@@ -57,6 +59,10 @@ func (f forkFlags) options() (mcpproxy.Options, error) {
 			return opts, fmt.Errorf("TOKENS_GELDIG_VANAF must be an RFC 3339 time such as 2026-09-25T14:00:00Z, got %q", f.tokensValidFrom)
 		}
 		opts.TokensValidFrom = t
+	}
+
+	if opts.SessionTTL, err = parseTTL(f.sessionTTL); err != nil {
+		return opts, fmt.Errorf("SESSION_TTL: %w", err)
 	}
 
 	opts.PassthroughRoutes = strings.TrimSpace(f.passthroughRoutes)

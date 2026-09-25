@@ -13,6 +13,7 @@ import (
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 	"github.com/sigbit/mcp-auth-proxy/v2/pkg/utils"
+	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -36,6 +37,11 @@ type AuthRouter struct {
 	// loginLimiter caps failed password logins per client IP; nil means
 	// unlimited (the upstream behaviour). See SetPasswordRateLimit.
 	loginLimiter *loginLimiter
+	// sessionTTL and validFrom bound the age of a browser login; see
+	// SetSessionPolicy. Zero values disable the respective check.
+	sessionTTL time.Duration
+	validFrom  time.Time
+	logger     *zap.Logger
 }
 
 // compareHashAndPassword is a variable so tests can count bcrypt calls.
@@ -78,6 +84,7 @@ func NewAuthRouter(passwordHash []string, noProviderAutoSelect bool, userInfoFie
 		errorTemplate:        errorTmpl,
 		noProviderAutoSelect: noProviderAutoSelect,
 		userInfoFields:       userInfoFields,
+		logger:               zap.NewNop(),
 	}, nil
 }
 
@@ -131,9 +138,7 @@ func (a *AuthRouter) SetupRoutes(router gin.IRouter) {
 				a.renderUnauthorized(c, user, provider.Name())
 				return
 			}
-			session.Set(SessionKeyAuthorized, true)
-			session.Set(SessionKeyUserID, user)
-			session.Set(SessionKeyProvider, provider.Type())
+			setLogin(session, user, provider.Type())
 			if userInfo != nil {
 				if len(a.userInfoFields) > 0 {
 					userInfo = filterUserInfo(userInfo, a.userInfoFields)
@@ -240,9 +245,7 @@ func (a *AuthRouter) handleLoginPost(c *gin.Context) {
 	}
 
 	session := sessions.Default(c)
-	session.Set(SessionKeyAuthorized, true)
-	session.Set(SessionKeyUserID, PasswordUserID)
-	session.Set(SessionKeyProvider, PasswordProvider)
+	setLogin(session, PasswordUserID, PasswordProvider)
 	redirectURL := session.Get(SessionKeyRedirectURL)
 	if redirectURL != nil {
 		session.Delete(SessionKeyRedirectURL)
@@ -261,7 +264,7 @@ func (a *AuthRouter) handleLoginPost(c *gin.Context) {
 
 func (a *AuthRouter) handleLogout(c *gin.Context) {
 	session := sessions.Default(c)
-	session.Delete(SessionKeyAuthorized)
+	clearLogin(session)
 	if err := session.Save(); err != nil {
 		a.renderError(c, err)
 		return
@@ -272,7 +275,28 @@ func (a *AuthRouter) handleLogout(c *gin.Context) {
 func (a *AuthRouter) RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		session := sessions.Default(c)
+		now := time.Now()
+		if a.validFrom.After(now) {
+			clearLogin(session)
+			if err := session.Save(); err != nil {
+				a.renderError(c, err)
+				return
+			}
+			a.renderErrorStatus(c, http.StatusForbidden, a.errLoginsSuspended())
+			return
+		}
+
 		authorized := session.Get(SessionKeyAuthorized)
+		if ok, _ := authorized.(bool); ok {
+			// The flag alone proves nothing about the current configuration;
+			// see SetSessionPolicy.
+			if err := a.checkLogin(session, now); err != nil {
+				userID, _ := session.Get(SessionKeyUserID).(string)
+				a.logger.Info("Browser session refused; login required", zap.String("user_id", userID), zap.String("reason", err.Error()))
+				clearLogin(session)
+				authorized = nil
+			}
+		}
 		if authorized == nil {
 			session.Set(SessionKeyRedirectURL, c.Request.URL.String())
 			if err := session.Save(); err != nil {
@@ -280,10 +304,13 @@ func (a *AuthRouter) RequireAuth() gin.HandlerFunc {
 				return
 			}
 			c.Redirect(http.StatusFound, LoginEndpoint)
+			// Without Abort gin runs the protected handler after this
+			// middleware returns, redirect or not.
+			c.Abort()
 			return
 		}
 
-		if !authorized.(bool) {
+		if ok, _ := authorized.(bool); !ok {
 			// not expected
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
 			return
@@ -354,11 +381,15 @@ func filterUserInfo(m map[string]any, keys []string) map[string]any {
 }
 
 func (a *AuthRouter) renderError(c *gin.Context, err error) {
+	a.renderErrorStatus(c, http.StatusInternalServerError, err)
+}
+
+func (a *AuthRouter) renderErrorStatus(c *gin.Context, status int, err error) {
 	data := errorTemplateData{
 		ErrorMessage: err.Error(),
 	}
 	c.Header("Content-Type", "text/html; charset=utf-8")
-	c.Status(http.StatusInternalServerError)
+	c.Status(status)
 	if templateErr := a.errorTemplate.Execute(c.Writer, data); templateErr != nil {
 		c.AbortWithError(http.StatusInternalServerError, templateErr)
 		return

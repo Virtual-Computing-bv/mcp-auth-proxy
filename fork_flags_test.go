@@ -70,7 +70,7 @@ func runWithArgs(t *testing.T, args ...string) mcpproxy.Options {
 
 func clearForkEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"PASSWORD_MET_OIDC", "PASSWORD_RATE_LIMIT", "ACCESS_TOKEN_TTL", "REFRESH_TOKEN_TTL", "TOKENS_GELDIG_VANAF", "PASSTHROUGH_ROUTES", "PASSTHROUGH_MAX_BODY"} {
+	for _, key := range []string{"PASSWORD_MET_OIDC", "PASSWORD_RATE_LIMIT", "ACCESS_TOKEN_TTL", "REFRESH_TOKEN_TTL", "TOKENS_GELDIG_VANAF", "SESSION_TTL", "PASSTHROUGH_ROUTES", "PASSTHROUGH_MAX_BODY"} {
 		t.Setenv(key, "")
 	}
 }
@@ -84,6 +84,7 @@ func TestForkFlags_Defaults(t *testing.T) {
 	require.Equal(t, 24*time.Hour, opts.AccessTokenTTL)
 	require.Equal(t, 30*24*time.Hour, opts.RefreshTokenTTL)
 	require.True(t, opts.TokensValidFrom.IsZero())
+	require.Equal(t, 12*time.Hour, opts.SessionTTL)
 	require.Empty(t, opts.PassthroughRoutes)
 	require.EqualValues(t, 12<<20, opts.PassthroughMaxBody)
 }
@@ -95,6 +96,7 @@ func TestForkFlags_FromEnv(t *testing.T) {
 	t.Setenv("ACCESS_TOKEN_TTL", "1h")
 	t.Setenv("REFRESH_TOKEN_TTL", "7d")
 	t.Setenv("TOKENS_GELDIG_VANAF", "2026-09-25T14:00:00+02:00")
+	t.Setenv("SESSION_TTL", "90m")
 	t.Setenv("PASSTHROUGH_ROUTES", "/upload/=http://127.0.0.1:8082")
 	t.Setenv("PASSTHROUGH_MAX_BODY", "20MB")
 
@@ -104,6 +106,7 @@ func TestForkFlags_FromEnv(t *testing.T) {
 	require.Equal(t, time.Hour, opts.AccessTokenTTL)
 	require.Equal(t, 7*24*time.Hour, opts.RefreshTokenTTL)
 	require.True(t, opts.TokensValidFrom.Equal(time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)))
+	require.Equal(t, 90*time.Minute, opts.SessionTTL)
 	require.Equal(t, "/upload/=http://127.0.0.1:8082", opts.PassthroughRoutes)
 	require.EqualValues(t, 20<<20, opts.PassthroughMaxBody)
 }
@@ -111,9 +114,10 @@ func TestForkFlags_FromEnv(t *testing.T) {
 func TestForkFlags_FromFlags(t *testing.T) {
 	clearForkEnv(t)
 
-	opts := runWithArgs(t, "--password-with-oidc", "--password-rate-limit", "3")
+	opts := runWithArgs(t, "--password-with-oidc", "--password-rate-limit", "3", "--session-ttl", "1d")
 	require.True(t, opts.PasswordWithOIDC)
 	require.Equal(t, 3, opts.PasswordRateLimit)
+	require.Equal(t, 24*time.Hour, opts.SessionTTL)
 }
 
 func TestForkFlags_Invalid(t *testing.T) {
@@ -127,7 +131,8 @@ func TestForkFlags_Invalid(t *testing.T) {
 		{name: "access token ttl", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "soon", refreshTokenTTL: "30d"}, want: "ACCESS_TOKEN_TTL"},
 		{name: "refresh token ttl", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "24h", refreshTokenTTL: "0d"}, want: "REFRESH_TOKEN_TTL"},
 		{name: "tokens valid from", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "24h", refreshTokenTTL: "30d", tokensValidFrom: "25-09-2026"}, want: "TOKENS_GELDIG_VANAF"},
-		{name: "passthrough max body", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "24h", refreshTokenTTL: "30d", passthroughBody: "12 megabyte"}, want: "PASSTHROUGH_MAX_BODY"},
+		{name: "session ttl", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "24h", refreshTokenTTL: "30d", sessionTTL: "forever"}, want: "SESSION_TTL"},
+		{name: "passthrough max body", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "24h", refreshTokenTTL: "30d", sessionTTL: "12h", passthroughBody: "12 megabyte"}, want: "PASSTHROUGH_MAX_BODY"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -27,7 +27,8 @@ This fork of [sigbit/mcp-auth-proxy](https://github.com/sigbit/mcp-auth-proxy) a
 | `PASSWORD_RATE_LIMIT` (`--password-rate-limit`) | `5` | Failed password logins allowed per client IP per minute. Further attempts get `429` with `Retry-After` and never reach bcrypt. `0` disables the limit. |
 | `ACCESS_TOKEN_TTL` (`--access-token-ttl`) | `24h` | Lifetime of access tokens. Go duration (`1h`, `90m`) or whole days (`7d`). |
 | `REFRESH_TOKEN_TTL` (`--refresh-token-ttl`) | `30d` | Lifetime of refresh tokens. Every refresh starts it again. |
-| `TOKENS_GELDIG_VANAF` (`--tokens-valid-from`) | empty | RFC 3339 time, e.g. `2026-09-25T14:00:00Z`. Tokens from logins before this moment are refused: access tokens with `401`, refresh tokens and authorization codes with `invalid_grant`. |
+| `TOKENS_GELDIG_VANAF` (`--tokens-valid-from`) | empty | RFC 3339 time, e.g. `2026-09-25T14:00:00Z`. Logins before this moment are refused: their browser sessions have to log in again, access tokens get `401`, refresh tokens and authorization codes `invalid_grant`. |
+| `SESSION_TTL` (`--session-ttl`) | `12h` | **New limit.** How long a browser login stays usable, counted from the login. Go duration or whole days. See [Browser sessions](#browser-sessions). |
 | `PASSTHROUGH_ROUTES` (`--passthrough-routes`) | empty | Comma-separated `prefix=target` pairs, e.g. `/upload/=http://127.0.0.1:8082`, proxied **without authentication**. |
 | `PASSTHROUGH_MAX_BODY` (`--passthrough-max-body`) | `12MB` | Request-body limit on passthrough routes (bytes, or `KB`/`MB`/`GB`, powers of 1024). Larger bodies get `413`. |
 
@@ -35,7 +36,7 @@ This fork of [sigbit/mcp-auth-proxy](https://github.com/sigbit/mcp-auth-proxy) a
 
 A shared password next to OIDC lets anyone who knows it skip the IdP, its MFA and the allowlist, and it is easily forgotten once OIDC is set up. The fork therefore switches password login off when a provider is active. A half-configured OIDC (`OIDC_CONFIGURATION_URL` without client id or secret) does not count as active; the proxy logs a warning and the password stays the only login.
 
-Grants obtained with the password are refused at their next refresh once password login is off, so switching to OIDC also ends existing password sessions within `ACCESS_TOKEN_TTL`.
+Once password login is off, a browser session that logged in with the password has to log in again, and grants obtained with the password are refused at their next refresh or code exchange. Switching to OIDC therefore ends existing password access within `ACCESS_TOKEN_TTL`.
 
 ### Rate limit and client IP
 
@@ -45,10 +46,23 @@ The limit uses the client IP as gin sees it: `X-Forwarded-For` is only honoured 
 
 Access tokens are self-contained JWTs, so the proxy normally only checks signature, issuer and audience. The fork adds:
 
-- **Allowlist re-check on refresh.** The login method is stored in the token (`auth_provider` claim). When a refresh token is redeemed, OIDC users must still match `OIDC_ALLOWED_USERS` or `OIDC_ALLOWED_USERS_GLOB`, password grants need password login to be enabled, and grants of a provider that is no longer configured are refused. Removing a user from the allowlist and restarting therefore ends their access within `ACCESS_TOKEN_TTL`. Rules in `OIDC_ALLOWED_ATTRIBUTES(_GLOB)` cannot be re-checked because their claims are not kept in the token.
-- **Revoke everything: `TOKENS_GELDIG_VANAF`.** Set it to the current UTC time and restart: every client has to log in again, immediately. The signing key and the registered OAuth clients stay, so connectors reconnect without being re-added. The cut-off is compared with the time of the original login, which a refresh does not change. A value in the future also refuses new logins until then; the proxy logs a warning.
+- **Allowlist re-check.** The login method is stored in the browser session and in the token (`auth_provider` claim). On every authorization, code exchange and refresh, OIDC users must still match `OIDC_ALLOWED_USERS` or `OIDC_ALLOWED_USERS_GLOB`, password logins need password login to be enabled, and logins through a provider that is no longer configured are refused. Removing a user from the allowlist and restarting therefore ends their access within `ACCESS_TOKEN_TTL`, and their browser session can no longer authorize a client. Rules in `OIDC_ALLOWED_ATTRIBUTES(_GLOB)` cannot be re-checked because their claims are not kept.
+- **Revoke everything: `TOKENS_GELDIG_VANAF`.** Set it to the current UTC time and restart: every client and every browser session has to log in again, immediately. The signing key and the registered OAuth clients stay, so connectors reconnect without being re-added. The cut-off is compared with the time of the login itself: the tokens carry it as `iat`, and neither a refresh nor a new authorization from the same browser session changes it. A value in the future refuses all logins until then (the authorization page answers `403`); the proxy logs a warning.
 
 A short `ACCESS_TOKEN_TTL` (for example `1h`) makes allowlist changes take effect sooner.
+
+### Browser sessions
+
+The login page stores the login in a signed session cookie; the OAuth authorization page uses it, so a connector can be (re)authorized without logging in again. Upstream only checked that the cookie said "logged in", and the cookie codec accepted it for 30 days, renewed on every authorization. A cookie kept from before a revocation therefore authorized new clients without a login, and their tokens passed `TOKENS_GELDIG_VANAF` because they were new.
+
+The fork records the login time and method in the session. The authorization page refuses a session, forgets its login and sends the browser to the login page when
+
+- it has no login time (sessions from before this version: everyone logs in once more after the upgrade),
+- the login is older than `SESSION_TTL`,
+- the login predates `TOKENS_GELDIG_VANAF`,
+- the allowlist re-check above fails.
+
+The cookie codec also refuses cookies older than `SESSION_TTL`. The browser keeps the cookie for 10 minutes after its last use, as upstream (shorter if `SESSION_TTL` is shorter); `SESSION_TTL` is the hard limit, also for a cookie copied out of the browser.
 
 ### Connection timeouts
 

@@ -8,13 +8,16 @@ import (
 // checkGrant runs after fosite has validated a token request and before any
 // token is issued.
 //
-//   - Every grant type: the login behind the request must not predate
-//     TokenPolicy.ValidFrom. The grant time is the iat of the session, which
-//     is set at login and carried unchanged through every refresh.
-//   - Refresh tokens: the user must still be allowed by the current
-//     configuration (auth.AuthRouter.Reauthorize). Without this a refresh
-//     token keeps renewing itself for REFRESH_TOKEN_TTL after the user was
-//     removed from OIDC_ALLOWED_USERS or the password was switched off.
+//   - The login behind the request must not predate TokenPolicy.ValidFrom.
+//     The grant time is the iat of the session: the login time recorded in
+//     the browser session (auth.LoginTime), carried unchanged through every
+//     refresh.
+//   - The user must still be allowed by the current configuration
+//     (auth.AuthRouter.Reauthorize). For refresh tokens this stops a grant
+//     from renewing itself for REFRESH_TOKEN_TTL after the user was removed
+//     from OIDC_ALLOWED_USERS or the password was switched off. For
+//     authorization codes it covers a restart between authorization and
+//     token request; the codes survive it in the store.
 func (a *IDPRouter) checkGrant(ar fosite.AccessRequester) error {
 	var subject, providerType string
 	var userInfo map[string]any
@@ -45,7 +48,7 @@ func (a *IDPRouter) checkGrant(ar fosite.AccessRequester) error {
 		}
 	}
 
-	if grantType != "refresh_token" || a.authRouter == nil || sess == nil {
+	if a.authRouter == nil || sess == nil {
 		return nil
 	}
 	if ok, reason := a.authRouter.Reauthorize(providerType, subject, userInfo); !ok {

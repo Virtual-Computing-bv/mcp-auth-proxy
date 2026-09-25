@@ -36,6 +36,12 @@ type Options struct {
 	// signing key and the registered clients. Zero disables the check.
 	TokensValidFrom time.Time
 
+	// SessionTTL is how long a browser login stays usable, counted from the
+	// login itself (SESSION_TTL). It bounds the session cookie on the server
+	// side, also for a cookie copied out of the browser. Zero means
+	// auth.DefaultSessionTTL (12 hours), not upstream's 30 days.
+	SessionTTL time.Duration
+
 	// PassthroughRoutes is the raw PASSTHROUGH_ROUTES value, e.g.
 	// "/upload/=http://127.0.0.1:8082". Requests under such a prefix skip
 	// authentication and go to the loopback target. Empty disables it.

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
@@ -58,6 +59,9 @@ func setupTestServer(t *testing.T) (*httptest.Server, repository.Repository, str
 		session.Set(auth.SessionKeyAuthorized, true)
 		session.Set(auth.SessionKeyUserID, "test-user@example.com")
 		session.Set(auth.SessionKeyUserInfo, `{"email":"test-user@example.com","name":"Test User"}`)
+		if session.Get(auth.SessionKeyAuthAt) == nil {
+			session.Set(auth.SessionKeyAuthAt, time.Now().Unix())
+		}
 		err := session.Save()
 		if err != nil {
 			c.JSON(500, gin.H{"error": "Failed to save session"})

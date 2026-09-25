@@ -258,6 +258,12 @@ func (a *IDPRouter) handleAuthorizationReturn(c *gin.Context) {
 	if providerType, ok := session.Get(auth.SessionKeyProvider).(string); ok && providerType != "" {
 		jwtSession.JWTClaims.Add(ClaimAuthProvider, providerType)
 	}
+	// The grant time (iat) is the login, not this authorization: a session
+	// can authorize again and again, and TOKENS_GELDIG_VANAF has to cut off
+	// logins. RequireAuth has already refused a session without a login time.
+	if loginTime, ok := auth.LoginTime(session); ok {
+		jwtSession.JWTClaims.IssuedAt = loginTime
+	}
 
 	response, err := a.provider.NewAuthorizeResponse(ctx, ar, jwtSession)
 	if err != nil {
