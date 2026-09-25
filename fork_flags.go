@@ -19,6 +19,8 @@ type forkFlags struct {
 	accessTokenTTL    string
 	refreshTokenTTL   string
 	tokensValidFrom   string
+	passthroughRoutes string
+	passthroughBody   string
 }
 
 func registerForkFlags(cmd *cobra.Command, f *forkFlags) {
@@ -27,6 +29,8 @@ func registerForkFlags(cmd *cobra.Command, f *forkFlags) {
 	cmd.Flags().StringVar(&f.accessTokenTTL, "access-token-ttl", getEnvWithDefault("ACCESS_TOKEN_TTL", "24h"), "Lifetime of issued access tokens (Go duration such as 1h or 90m, or whole days such as 7d)")
 	cmd.Flags().StringVar(&f.refreshTokenTTL, "refresh-token-ttl", getEnvWithDefault("REFRESH_TOKEN_TTL", "30d"), "Lifetime of issued refresh tokens; every refresh starts it again (Go duration or whole days such as 30d)")
 	cmd.Flags().StringVar(&f.tokensValidFrom, "tokens-valid-from", getEnvWithDefault("TOKENS_GELDIG_VANAF", ""), "RFC 3339 time (e.g. 2026-09-25T14:00:00Z); access and refresh tokens from logins before it are refused, which revokes every connection without rotating the signing key")
+	cmd.Flags().StringVar(&f.passthroughRoutes, "passthrough-routes", getEnvWithDefault("PASSTHROUGH_ROUTES", ""), "Comma-separated prefix=target pairs (e.g. /upload/=http://127.0.0.1:8082) that are proxied without authentication to a loopback target; the path is forwarded unchanged")
+	cmd.Flags().StringVar(&f.passthroughBody, "passthrough-max-body", getEnvWithDefault("PASSTHROUGH_MAX_BODY", "12MB"), "Maximum request body on passthrough routes, in bytes or with a KB/MB/GB suffix (powers of 1024)")
 }
 
 // options validates the raw flag values. Errors name the environment
@@ -55,7 +59,33 @@ func (f forkFlags) options() (mcpproxy.Options, error) {
 		opts.TokensValidFrom = t
 	}
 
+	opts.PassthroughRoutes = strings.TrimSpace(f.passthroughRoutes)
+	if opts.PassthroughMaxBody, err = parseByteSize(f.passthroughBody); err != nil {
+		return opts, fmt.Errorf("PASSTHROUGH_MAX_BODY: %w", err)
+	}
+
 	return opts, nil
+}
+
+// parseByteSize accepts a number of bytes, optionally followed by K, KB, M,
+// MB, G or GB (powers of 1024, case-insensitive).
+func parseByteSize(s string) (int64, error) {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	multiplier := int64(1)
+	for _, unit := range []struct {
+		suffix string
+		factor int64
+	}{{"KB", 1 << 10}, {"MB", 1 << 20}, {"GB", 1 << 30}, {"K", 1 << 10}, {"M", 1 << 20}, {"G", 1 << 30}, {"B", 1}} {
+		if rest, ok := strings.CutSuffix(s, unit.suffix); ok {
+			s, multiplier = strings.TrimSpace(rest), unit.factor
+			break
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 || n > (1<<62)/multiplier {
+		return 0, fmt.Errorf("invalid size (use e.g. 12MB or 1048576)")
+	}
+	return n * multiplier, nil
 }
 
 // parseTTL accepts a Go duration ("24h", "90m") or a whole number of days

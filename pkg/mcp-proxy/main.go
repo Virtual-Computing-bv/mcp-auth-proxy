@@ -23,6 +23,7 @@ import (
 	"github.com/sigbit/mcp-auth-proxy/v2/pkg/auth"
 	"github.com/sigbit/mcp-auth-proxy/v2/pkg/backend"
 	"github.com/sigbit/mcp-auth-proxy/v2/pkg/idp"
+	"github.com/sigbit/mcp-auth-proxy/v2/pkg/passthrough"
 	"github.com/sigbit/mcp-auth-proxy/v2/pkg/proxy"
 	"github.com/sigbit/mcp-auth-proxy/v2/pkg/repository"
 	"github.com/sigbit/mcp-auth-proxy/v2/pkg/tlsreload"
@@ -138,6 +139,15 @@ func Run(
 	logger, err := config.Build()
 	if err != nil {
 		return fmt.Errorf("failed to build logger: %w", err)
+	}
+
+	// Validated before the backend starts, so a typo fails fast.
+	var passthroughRoutes []passthrough.Route
+	if opts.PassthroughRoutes != "" {
+		passthroughRoutes, err = passthrough.ParseRoutes(opts.PassthroughRoutes)
+		if err != nil {
+			return fmt.Errorf("invalid PASSTHROUGH_ROUTES: %w", err)
+		}
 	}
 
 	if len(proxyTarget) == 0 {
@@ -349,6 +359,20 @@ func Run(
 	idpRouter.SetupRoutes(router)
 	proxyRouter.SetupRoutes(router)
 
+	// Passthrough routes sit in front of the whole router: no session, no
+	// token check and no request log (upload links carry a token in the
+	// path). The target does its own authorization.
+	var handler http.Handler = router
+	if len(passthroughRoutes) > 0 {
+		handler, err = passthrough.New(passthroughRoutes, opts.PassthroughMaxBody, trustedProxy, logger, router)
+		if err != nil {
+			return fmt.Errorf("failed to create passthrough routes: %w", err)
+		}
+		for _, rt := range passthroughRoutes {
+			logger.Info("Passthrough route without authentication", zap.String("prefix", rt.Prefix), zap.String("target", rt.Target.String()))
+		}
+	}
+
 	var tlsHostDetected bool
 	if autoTLS && !manualTLS &&
 		tlsHost == "" &&
@@ -383,7 +407,7 @@ func Run(
 		}
 		httpsServer := &http.Server{
 			Addr:      tlsListen,
-			Handler:   router,
+			Handler:   handler,
 			TLSConfig: &tls.Config{GetCertificate: certReloader.GetCertificate},
 		}
 		wg.Add(1)
@@ -458,7 +482,7 @@ func Run(
 		}
 		httpsServer := &http.Server{
 			Addr:      tlsListen,
-			Handler:   router,
+			Handler:   handler,
 			TLSConfig: m.TLSConfig(),
 		}
 		wg.Add(1)
@@ -505,7 +529,7 @@ func Run(
 	} else {
 		httpServer := &http.Server{
 			Addr:    listen,
-			Handler: router,
+			Handler: handler,
 		}
 		wg.Add(1)
 		go func() {

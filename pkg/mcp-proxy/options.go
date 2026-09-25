@@ -35,6 +35,15 @@ type Options struct {
 	// (TOKENS_GELDIG_VANAF): a "revoke everything" switch that keeps the
 	// signing key and the registered clients. Zero disables the check.
 	TokensValidFrom time.Time
+
+	// PassthroughRoutes is the raw PASSTHROUGH_ROUTES value, e.g.
+	// "/upload/=http://127.0.0.1:8082". Requests under such a prefix skip
+	// authentication and go to the loopback target. Empty disables it.
+	PassthroughRoutes string
+
+	// PassthroughMaxBody caps request bodies on passthrough routes
+	// (PASSTHROUGH_MAX_BODY). Zero uses passthrough.DefaultMaxBody (12 MiB).
+	PassthroughMaxBody int64
 }
 
 // passwordHashesFor returns the bcrypt hashes that password login accepts.

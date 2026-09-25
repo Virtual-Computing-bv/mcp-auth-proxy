@@ -70,7 +70,7 @@ func runWithArgs(t *testing.T, args ...string) mcpproxy.Options {
 
 func clearForkEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"PASSWORD_MET_OIDC", "PASSWORD_RATE_LIMIT", "ACCESS_TOKEN_TTL", "REFRESH_TOKEN_TTL", "TOKENS_GELDIG_VANAF"} {
+	for _, key := range []string{"PASSWORD_MET_OIDC", "PASSWORD_RATE_LIMIT", "ACCESS_TOKEN_TTL", "REFRESH_TOKEN_TTL", "TOKENS_GELDIG_VANAF", "PASSTHROUGH_ROUTES", "PASSTHROUGH_MAX_BODY"} {
 		t.Setenv(key, "")
 	}
 }
@@ -84,6 +84,8 @@ func TestForkFlags_Defaults(t *testing.T) {
 	require.Equal(t, 24*time.Hour, opts.AccessTokenTTL)
 	require.Equal(t, 30*24*time.Hour, opts.RefreshTokenTTL)
 	require.True(t, opts.TokensValidFrom.IsZero())
+	require.Empty(t, opts.PassthroughRoutes)
+	require.EqualValues(t, 12<<20, opts.PassthroughMaxBody)
 }
 
 func TestForkFlags_FromEnv(t *testing.T) {
@@ -93,6 +95,8 @@ func TestForkFlags_FromEnv(t *testing.T) {
 	t.Setenv("ACCESS_TOKEN_TTL", "1h")
 	t.Setenv("REFRESH_TOKEN_TTL", "7d")
 	t.Setenv("TOKENS_GELDIG_VANAF", "2026-09-25T14:00:00+02:00")
+	t.Setenv("PASSTHROUGH_ROUTES", "/upload/=http://127.0.0.1:8082")
+	t.Setenv("PASSTHROUGH_MAX_BODY", "20MB")
 
 	opts := runWithArgs(t)
 	require.True(t, opts.PasswordWithOIDC)
@@ -100,6 +104,8 @@ func TestForkFlags_FromEnv(t *testing.T) {
 	require.Equal(t, time.Hour, opts.AccessTokenTTL)
 	require.Equal(t, 7*24*time.Hour, opts.RefreshTokenTTL)
 	require.True(t, opts.TokensValidFrom.Equal(time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)))
+	require.Equal(t, "/upload/=http://127.0.0.1:8082", opts.PassthroughRoutes)
+	require.EqualValues(t, 20<<20, opts.PassthroughMaxBody)
 }
 
 func TestForkFlags_FromFlags(t *testing.T) {
@@ -121,6 +127,7 @@ func TestForkFlags_Invalid(t *testing.T) {
 		{name: "access token ttl", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "soon", refreshTokenTTL: "30d"}, want: "ACCESS_TOKEN_TTL"},
 		{name: "refresh token ttl", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "24h", refreshTokenTTL: "0d"}, want: "REFRESH_TOKEN_TTL"},
 		{name: "tokens valid from", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "24h", refreshTokenTTL: "30d", tokensValidFrom: "25-09-2026"}, want: "TOKENS_GELDIG_VANAF"},
+		{name: "passthrough max body", flags: forkFlags{passwordRateLimit: "5", accessTokenTTL: "24h", refreshTokenTTL: "30d", passthroughBody: "12 megabyte"}, want: "PASSTHROUGH_MAX_BODY"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,6 +156,29 @@ func TestParseTTL(t *testing.T) {
 
 	for _, in := range []string{"", "abc", "0", "0s", "-1h", "1.5d", "-2d", "d"} {
 		_, err := parseTTL(in)
+		require.Error(t, err, in)
+	}
+}
+
+func TestParseByteSize(t *testing.T) {
+	valid := map[string]int64{
+		"1048576": 1 << 20,
+		"12MB":    12 << 20,
+		"12mb":    12 << 20,
+		"12M":     12 << 20,
+		"512KB":   512 << 10,
+		"1GB":     1 << 30,
+		"100B":    100,
+		" 5 MB ":  5 << 20,
+	}
+	for in, want := range valid {
+		got, err := parseByteSize(in)
+		require.NoError(t, err, in)
+		require.Equal(t, want, got, in)
+	}
+
+	for _, in := range []string{"", "0", "-1", "MB", "1.5MB", "12TB", "abc", "99999999999999999999"} {
+		_, err := parseByteSize(in)
 		require.Error(t, err, in)
 	}
 }

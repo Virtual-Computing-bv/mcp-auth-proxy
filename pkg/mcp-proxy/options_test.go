@@ -47,3 +47,20 @@ func TestPasswordHashesFor(t *testing.T) {
 		require.Len(t, hashes, 1)
 	})
 }
+
+func TestRun_RejectsInvalidPassthroughRoutes(t *testing.T) {
+	err := Run(
+		":0", ":0", false, "", "", false, "", "",
+		t.TempDir(), "local", "",
+		"http://localhost",
+		"", "", nil, nil,
+		"", "", "", "", nil, nil,
+		"", "", "", nil, "", "", nil, nil, nil, nil, "",
+		false, "", "", nil, nil, "", false,
+		[]string{"http://example.com"}, false, nil, "/userinfo",
+		Options{PassthroughRoutes: "/upload/=http://10.0.0.5:8082"},
+	)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "invalid PASSTHROUGH_ROUTES")
+	require.Contains(t, err.Error(), "loopback")
+}
