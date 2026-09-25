@@ -30,7 +30,6 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
-	"golang.org/x/crypto/bcrypt"
 )
 
 var ServerShutdownTimeout = 5 * time.Second
@@ -82,6 +81,7 @@ func Run(
 	httpStreamingOnly bool,
 	headerMapping map[string]string,
 	headerMappingBase string,
+	opts Options,
 ) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -254,6 +254,11 @@ func Run(
 	}
 
 	// Add OIDC provider if configured
+	if oidcConfigurationURL != "" && (oidcClientID == "" || oidcClientSecret == "") {
+		// Without this line a half-finished OIDC setup silently leaves the
+		// password as the only login, while the operator believes OIDC is on.
+		logger.Warn("OIDC_CONFIGURATION_URL is set but OIDC_CLIENT_ID or OIDC_CLIENT_SECRET is missing; OIDC login is disabled")
+	}
 	if oidcConfigurationURL != "" && oidcClientID != "" && oidcClientSecret != "" {
 		oidcProvider, err := auth.NewOIDCProvider(
 			oidcConfigurationURL,
@@ -275,20 +280,14 @@ func Run(
 		providers = append(providers, oidcProvider)
 	}
 
-	var passwordHashes []string
-
-	// Handle password argument - generate bcrypt hash if provided
-	if password != "" {
-		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-		if err != nil {
-			return fmt.Errorf("failed to generate password hash: %w", err)
-		}
-		passwordHashes = append(passwordHashes, string(hash))
+	passwordHashes, passwordIgnored, err := passwordHashesFor(password, passwordHash, len(providers) > 0, opts.PasswordWithOIDC)
+	if err != nil {
+		return err
 	}
-
-	// Handle password-hash argument - use directly if provided
-	if passwordHash != "" {
-		passwordHashes = append(passwordHashes, passwordHash)
+	if passwordIgnored {
+		logger.Warn("PASSWORD/PASSWORD_HASH is ignored because an external login provider (OIDC, Google or GitHub) is configured; set PASSWORD_MET_OIDC=1 to keep password login next to it")
+	} else if len(passwordHashes) > 0 && len(providers) > 0 {
+		logger.Warn("Password login is enabled next to an external login provider (PASSWORD_MET_OIDC); the shared password bypasses the provider's MFA and allowlist")
 	}
 
 	// Collect the top-level userinfo keys that are actually needed so the
@@ -299,6 +298,7 @@ func Run(
 	if err != nil {
 		return fmt.Errorf("failed to create auth router: %w", err)
 	}
+	authRouter.SetPasswordRateLimit(opts.PasswordRateLimit, time.Minute)
 	idpRouter, err := idp.NewIDPRouter(repo, privKey, logger, externalURL, secret, authRouter)
 	if err != nil {
 		return fmt.Errorf("failed to create IDP router: %w", err)

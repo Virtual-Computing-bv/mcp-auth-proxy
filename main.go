@@ -168,6 +168,7 @@ type proxyRunnerFunc func(
 	httpStreamingOnly bool,
 	headerMapping map[string]string,
 	headerMappingBase string,
+	opts mcpproxy.Options,
 ) error
 
 func main() {
@@ -220,6 +221,7 @@ func newRootCommand(run proxyRunnerFunc) *cobra.Command {
 	var headerMappingBase string
 	var httpStreamingOnly bool
 	var trustedProxies string
+	var fork forkFlags
 
 	rootCmd := &cobra.Command{
 		Use: "mcp-warp",
@@ -247,6 +249,11 @@ func newRootCommand(run proxyRunnerFunc) *cobra.Command {
 			proxyHeadersList := splitCSV(proxyHeaders)
 
 			headerMappingMap := parseHeaderMapping(headerMapping)
+
+			opts, err := fork.options()
+			if err != nil {
+				panic(err)
+			}
 
 			if err := run(
 				listen,
@@ -293,6 +300,7 @@ func newRootCommand(run proxyRunnerFunc) *cobra.Command {
 				httpStreamingOnly,
 				headerMappingMap,
 				headerMappingBase,
+				opts,
 			); err != nil {
 				panic(err)
 			}
@@ -352,6 +360,8 @@ func newRootCommand(run proxyRunnerFunc) *cobra.Command {
 	rootCmd.Flags().BoolVar(&httpStreamingOnly, "http-streaming-only", getEnvBoolWithDefault("HTTP_STREAMING_ONLY", false), "Reject SSE (GET) requests and keep the backend in HTTP streaming-only mode")
 	rootCmd.Flags().StringVar(&headerMapping, "header-mapping", getEnvWithDefault("HEADER_MAPPING", ""), "Comma-separated mapping of JSON pointer paths to header names (e.g., /email:X-Forwarded-Email,/preferred_username:X-Forwarded-User)")
 	rootCmd.Flags().StringVar(&headerMappingBase, "header-mapping-base", getEnvWithDefault("HEADER_MAPPING_BASE", "/userinfo"), "JSON pointer base path for header mapping claims lookup (e.g., /userinfo or /)")
+
+	registerForkFlags(rootCmd, &fork)
 
 	return rootCmd
 }

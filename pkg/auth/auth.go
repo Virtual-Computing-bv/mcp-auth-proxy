@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"html/template"
+	"math"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
@@ -30,6 +33,25 @@ type AuthRouter struct {
 	// stripped before the data is stored in the session cookie. This
 	// prevents oversized cookies when the provider returns many claims.
 	userInfoFields []string
+	// loginLimiter caps failed password logins per client IP; nil means
+	// unlimited (the upstream behaviour). See SetPasswordRateLimit.
+	loginLimiter *loginLimiter
+}
+
+// compareHashAndPassword is a variable so tests can count bcrypt calls.
+var compareHashAndPassword = bcrypt.CompareHashAndPassword
+
+// SetPasswordRateLimit allows at most maxFailures failed password logins per
+// client IP per window; further attempts get 429 with Retry-After until the
+// window has passed, without running bcrypt. The client IP comes from
+// gin's ClientIP, so X-Forwarded-For is only honoured from TRUSTED_PROXIES.
+// maxFailures <= 0 disables the limit.
+func (a *AuthRouter) SetPasswordRateLimit(maxFailures int, window time.Duration) {
+	if maxFailures <= 0 || window <= 0 {
+		a.loginLimiter = nil
+		return
+	}
+	a.loginLimiter = newLoginLimiter(maxFailures, window)
 }
 
 func NewAuthRouter(passwordHash []string, noProviderAutoSelect bool, userInfoFields []string, providers ...Provider) (*AuthRouter, error) {
@@ -168,6 +190,22 @@ func (a *AuthRouter) handleLogin(c *gin.Context) {
 }
 
 func (a *AuthRouter) handleLoginPost(c *gin.Context) {
+	// The limit is checked before the form is even read, so a blocked
+	// client never reaches bcrypt.
+	var limiterKey string
+	if a.loginLimiter != nil {
+		limiterKey = loginLimiterKey(c.ClientIP())
+		if ok, retryAfter := a.loginLimiter.reserve(limiterKey); !ok {
+			seconds := int(math.Ceil(retryAfter.Seconds()))
+			if seconds < 1 {
+				seconds = 1
+			}
+			c.Header("Retry-After", strconv.Itoa(seconds))
+			a.renderLoginStatus(c, http.StatusTooManyRequests, "Too many failed login attempts. Try again later.")
+			return
+		}
+	}
+
 	password := c.PostForm("password")
 	var errorMessage string
 
@@ -176,7 +214,7 @@ func (a *AuthRouter) handleLoginPost(c *gin.Context) {
 	} else {
 		var isValid bool
 		for _, hash := range a.passwordHash {
-			err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
+			err := compareHashAndPassword([]byte(hash), []byte(password))
 			if err == nil {
 				isValid = true
 				break
@@ -191,6 +229,9 @@ func (a *AuthRouter) handleLoginPost(c *gin.Context) {
 	if errorMessage != "" {
 		a.renderLogin(c, errorMessage)
 		return
+	}
+	if a.loginLimiter != nil {
+		a.loginLimiter.release(limiterKey)
 	}
 
 	session := sessions.Default(c)
@@ -261,17 +302,21 @@ type errorTemplateData struct {
 }
 
 func (a *AuthRouter) renderLogin(c *gin.Context, passwordError string) {
+	status := http.StatusOK
+	if passwordError != "" {
+		status = http.StatusBadRequest
+	}
+	a.renderLoginStatus(c, status, passwordError)
+}
+
+func (a *AuthRouter) renderLoginStatus(c *gin.Context, status int, passwordError string) {
 	data := loginTemplateData{
 		Providers:     a.providers,
 		HasPassword:   len(a.passwordHash) > 0,
 		PasswordError: passwordError,
 	}
 	c.Header("Content-Type", "text/html; charset=utf-8")
-	if passwordError != "" {
-		c.Status(http.StatusBadRequest)
-	} else {
-		c.Status(http.StatusOK)
-	}
+	c.Status(status)
 	if err := a.loginTemplate.Execute(c.Writer, data); err != nil {
 		c.AbortWithError(http.StatusInternalServerError, err)
 		return

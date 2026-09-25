@@ -3,6 +3,8 @@ package main
 import (
 	"reflect"
 	"testing"
+
+	mcpproxy "github.com/sigbit/mcp-auth-proxy/v2/pkg/mcp-proxy"
 )
 
 func TestSplitWithEscapes(t *testing.T) {
@@ -441,6 +443,7 @@ func TestNewRootCommand_HTTPStreamingOnlyFlag(t *testing.T) {
 		httpStreamingOnly bool,
 		headerMapping map[string]string,
 		headerMappingBase string,
+		opts mcpproxy.Options,
 	) error {
 		streamingOnly = httpStreamingOnly
 		receivedTargets = proxyTarget
@@ -510,6 +513,7 @@ func TestNewRootCommand_HTTPStreamingOnlyFromEnv(t *testing.T) {
 		httpStreamingOnly bool,
 		headerMapping map[string]string,
 		headerMappingBase string,
+		opts mcpproxy.Options,
 	) error {
 		streamingOnly = httpStreamingOnly
 		return nil
@@ -575,6 +579,7 @@ func TestNewRootCommand_ForwardAuthorizationFlag(t *testing.T) {
 		httpStreamingOnly bool,
 		headerMapping map[string]string,
 		headerMappingBase string,
+		opts mcpproxy.Options,
 	) error {
 		forwardAuthorization = forwardAuthorizationHeader
 		return nil
@@ -640,6 +645,7 @@ func TestNewRootCommand_ForwardAuthorizationFromEnv(t *testing.T) {
 		httpStreamingOnly bool,
 		headerMapping map[string]string,
 		headerMappingBase string,
+		opts mcpproxy.Options,
 	) error {
 		forwardAuthorization = forwardAuthorizationHeader
 		return nil
