@@ -48,7 +48,7 @@ func TestHelperChild(t *testing.T) {
 //   - graceful: exits by itself once stdin is closed and running calls are answered
 //   - stubborn: keeps running after stdin is closed, exits cleanly on SIGTERM
 //   - deaf: ignores a closed stdin and SIGTERM; only a kill stops it
-//   - exit-after-list: exits with status 0 shortly after answering tools/list
+//   - exit-after-init: exits with status 0 shortly after answering initialize
 func runHelperChild(mode string) int {
 	switch mode {
 	case "stubborn":
@@ -72,6 +72,7 @@ func runHelperChild(mode string) int {
 	}
 
 	var calls sync.WaitGroup
+	lists := 0
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
 		var req struct {
@@ -89,16 +90,22 @@ func runHelperChild(mode string) int {
 				"serverInfo":      map[string]any{"name": "helper", "version": "1.0"},
 				"instructions":    helperInstructions,
 			}})
-		case "tools/list":
-			send(map[string]any{"id": req.ID, "result": map[string]any{"tools": []any{
-				map[string]any{"name": "slow", "inputSchema": map[string]any{"type": "object"}},
-			}}})
-			if mode == "exit-after-list" {
+			if mode == "exit-after-init" {
 				go func() {
 					time.Sleep(200 * time.Millisecond)
 					os.Exit(0)
 				}()
 			}
+		case "tools/list":
+			lists++
+			send(map[string]any{"id": req.ID, "result": map[string]any{"tools": []any{
+				map[string]any{
+					"name":        "slow",
+					"title":       "Slow tool",
+					"inputSchema": map[string]any{"type": "object"},
+					"_meta":       map[string]any{"list": lists},
+				},
+			}}})
 		case "tools/call":
 			calls.Add(1)
 			go func(id json.RawMessage) {
@@ -124,6 +131,7 @@ func runHelperChild(mode string) int {
 
 type helperBackend struct {
 	client *client.Client
+	url    string // the proxy's front end, for raw requests
 	cancel context.CancelFunc
 	done   chan struct{} // closed when ProxyBackend.Wait has returned
 	err    error         // what Wait returned; read only after done
@@ -162,6 +170,7 @@ func startHelperBackend(t *testing.T, mode string) *helperBackend {
 
 	front := httptest.NewServer(handler)
 	t.Cleanup(front.Close)
+	h.url = front.URL
 	tr, err := transport.NewStreamableHTTP(front.URL + "/mcp")
 	require.NoError(t, err)
 	h.client = client.NewClient(tr)
@@ -348,7 +357,7 @@ func TestProxyBackendStopSendsSIGTERM(t *testing.T) {
 // A child that exits with status 0 on its own must still end Wait; before,
 // Wait blocked forever and the proxy kept serving a dead backend.
 func TestProxyBackendWaitReturnsWhenChildExitsCleanly(t *testing.T) {
-	h := startHelperBackend(t, "exit-after-list")
+	h := startHelperBackend(t, "exit-after-init")
 	h.waitStopped(t, time.Now(), 5*time.Second)
 	require.Error(t, h.err)
 	require.Contains(t, h.err.Error(), "exited")

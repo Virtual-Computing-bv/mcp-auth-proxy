@@ -183,17 +183,15 @@ func setupProxy(ctx context.Context, logger *zap.Logger, tr transport.Bidirectio
 	// Pass the backend's instructions on. The client only sees this server's
 	// initialize response, and instructions are the one place where a server
 	// explains how its tools belong together.
-	s := server.NewMCPServer(init.ServerInfo.Name, init.ServerInfo.Version, server.WithInstructions(init.Instructions))
+	opts := []server.ServerOption{server.WithInstructions(init.Instructions)}
 	if init.Capabilities.Tools != nil {
-		tools, err := c.ListTools(ctx, mcp.ListToolsRequest{})
-		if err != nil {
-			c.Close()
-			return nil, nil, fmt.Errorf("failed to list tools: %w", err)
-		}
-		for _, tool := range tools.Tools {
-			s.AddTool(tool, c.CallTool)
-		}
+		// Tools are not registered here but forwarded per request; see
+		// toolPassthrough. listChanged stays false: the proxy runs stateless
+		// and never forwards notifications/tools/list_changed, so a client
+		// sees a changed list when it lists again.
+		opts = append(opts, server.WithToolCapabilities(false))
 	}
+	s := server.NewMCPServer(init.ServerInfo.Name, init.ServerInfo.Version, opts...)
 	if init.Capabilities.Prompts != nil {
 		prompts, err := c.ListPrompts(ctx, mcp.ListPromptsRequest{})
 		if err != nil {
@@ -220,13 +218,16 @@ func setupProxy(ctx context.Context, logger *zap.Logger, tr transport.Bidirectio
 			})
 		}
 	}
-	ss := server.NewStreamableHTTPServer(
+	var handler http.Handler = server.NewStreamableHTTPServer(
 		s,
 		server.WithEndpointPath("/mcp"),
 		server.WithStateLess(true),
 		server.WithLogger(&zapLogger{logger}),
 	)
-	return c, ss, nil
+	if init.Capabilities.Tools != nil {
+		handler = newToolPassthrough(handler, tr, logger)
+	}
+	return c, handler, nil
 }
 
 type zapLogger struct {
