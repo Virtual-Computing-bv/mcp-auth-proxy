@@ -16,6 +16,49 @@
 
 📖 **For detailed usage, configuration, and examples, see the [Documentation](https://sigbit.github.io/mcp-auth-proxy/)**
 
+## Virtual-Computing fork
+
+This fork of [sigbit/mcp-auth-proxy](https://github.com/sigbit/mcp-auth-proxy) adds outbound PKCE towards the OIDC provider, `OIDC_PROMPT`, and the hardening options below. Every option is an environment variable with an equivalent flag; unless noted otherwise the default keeps upstream behaviour.
+
+| Variable (flag) | Default | Effect |
+| --- | --- | --- |
+| `OIDC_PROMPT` (`--oidc-prompt`) | empty | Value for the OIDC `prompt` parameter, e.g. `login` to force the IdP to show its login (and MFA) every time. |
+| `PASSWORD_MET_OIDC` (`--password-with-oidc`) | `false` | **Changed default.** As soon as an external login provider (OIDC, Google or GitHub) is active, `PASSWORD` and `PASSWORD_HASH` are ignored and a warning is logged at startup. Set to `1` to keep password login next to the provider. |
+| `PASSWORD_RATE_LIMIT` (`--password-rate-limit`) | `5` | Failed password logins allowed per client IP per minute. Further attempts get `429` with `Retry-After` and never reach bcrypt. `0` disables the limit. |
+| `ACCESS_TOKEN_TTL` (`--access-token-ttl`) | `24h` | Lifetime of access tokens. Go duration (`1h`, `90m`) or whole days (`7d`). |
+| `REFRESH_TOKEN_TTL` (`--refresh-token-ttl`) | `30d` | Lifetime of refresh tokens. Every refresh starts it again. |
+| `TOKENS_GELDIG_VANAF` (`--tokens-valid-from`) | empty | RFC 3339 time, e.g. `2026-09-25T14:00:00Z`. Tokens from logins before this moment are refused: access tokens with `401`, refresh tokens and authorization codes with `invalid_grant`. |
+| `PASSTHROUGH_ROUTES` (`--passthrough-routes`) | empty | Comma-separated `prefix=target` pairs, e.g. `/upload/=http://127.0.0.1:8082`, proxied **without authentication**. |
+| `PASSTHROUGH_MAX_BODY` (`--passthrough-max-body`) | `12MB` | Request-body limit on passthrough routes (bytes, or `KB`/`MB`/`GB`, powers of 1024). Larger bodies get `413`. |
+
+### Password next to OIDC
+
+A shared password next to OIDC lets anyone who knows it skip the IdP, its MFA and the allowlist, and it is easily forgotten once OIDC is set up. The fork therefore switches password login off when a provider is active. A half-configured OIDC (`OIDC_CONFIGURATION_URL` without client id or secret) does not count as active; the proxy logs a warning and the password stays the only login.
+
+Grants obtained with the password are refused at their next refresh once password login is off, so switching to OIDC also ends existing password sessions within `ACCESS_TOKEN_TTL`.
+
+### Rate limit and client IP
+
+The limit uses the client IP as gin sees it: `X-Forwarded-For` is only honoured when the direct peer is in `TRUSTED_PROXIES`. Behind a reverse proxy such as Traefik, put its network in `TRUSTED_PROXIES`; otherwise every client shares the reverse proxy's IP and one bucket. Behind Cloudflare, also make the reverse proxy trust Cloudflare's ranges for `X-Forwarded-For`, or the limit is applied per Cloudflare edge address. IPv6 clients are grouped per /64.
+
+### Ending access
+
+Access tokens are self-contained JWTs, so the proxy normally only checks signature, issuer and audience. The fork adds:
+
+- **Allowlist re-check on refresh.** The login method is stored in the token (`auth_provider` claim). When a refresh token is redeemed, OIDC users must still match `OIDC_ALLOWED_USERS` or `OIDC_ALLOWED_USERS_GLOB`, password grants need password login to be enabled, and grants of a provider that is no longer configured are refused. Removing a user from the allowlist and restarting therefore ends their access within `ACCESS_TOKEN_TTL`. Rules in `OIDC_ALLOWED_ATTRIBUTES(_GLOB)` cannot be re-checked because their claims are not kept in the token.
+- **Revoke everything: `TOKENS_GELDIG_VANAF`.** Set it to the current UTC time and restart: every client has to log in again, immediately. The signing key and the registered OAuth clients stay, so connectors reconnect without being re-added. The cut-off is compared with the time of the original login, which a refresh does not change. A value in the future also refuses new logins until then; the proxy logs a warning.
+
+A short `ACCESS_TOKEN_TTL` (for example `1h`) makes allowlist changes take effect sooner.
+
+### Passthrough routes
+
+Requests whose path starts with a passthrough prefix bypass the session, the token check and the request log (upload links carry their token in the path) and go to the target, which must do its own authorization. The path is forwarded unchanged, so the target serves the same prefix. Guard rails:
+
+- the target must be a loopback address (`127.0.0.0/8`, `[::1]` or `localhost`); anything else is refused at startup
+- a prefix must be a directory of its own (`/upload/`, not `/upload` or `/`) and must not overlap `/.auth/`, `/.idp/`, `/.well-known/` or `/healthz`; paths with `.` or `..` segments get `400`
+- `Authorization`, `Proxy-Authorization` and `Cookie` are not forwarded; `X-Forwarded-For`, `-Host` and `-Proto` are set, and incoming `X-Forwarded-*` headers are only kept from `TRUSTED_PROXIES`
+- with several routes the longest matching prefix wins
+
 ## Quickstart
 
 > Domain binding & 80/443 must be accessible from outside.
